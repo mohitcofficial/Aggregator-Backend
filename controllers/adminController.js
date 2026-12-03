@@ -53,7 +53,9 @@ export const createUser = catchAsyncError(async (req, res, next) => {
     password,
     role,
     securityKey,
+    isActive,
     target,
+    incentive,
     commissionRate,
   } = req.body;
 
@@ -63,7 +65,7 @@ export const createUser = catchAsyncError(async (req, res, next) => {
   if (!password) return next(new ErrorHandler("Please provide password", 400));
   if (!role) return next(new ErrorHandler("Please provide role", 400));
 
-  const allowedRoles = ["admin", "sales", "operations"];
+  const allowedRoles = ["admin", "sales", "operation", "accounts"];
 
   if (!allowedRoles.includes(role)) {
     return next(new ErrorHandler("Invalid role", 400));
@@ -89,7 +91,8 @@ export const createUser = catchAsyncError(async (req, res, next) => {
     role,
     phone,
     createdBy: req.user._id,
-    commissionRate: commissionRate ?? 0,
+    incentive,
+    isActive,
     target: target ?? 0,
   });
 
@@ -143,7 +146,7 @@ export const updateUserProfile = catchAsyncError(async (req, res, next) => {
   if (phone) userToUpdate.phone = phone;
   if (role) userToUpdate.role = role;
   if (target) userToUpdate.target = target;
-  if (incentive) userToUpdate.incentive.rate = incentive;
+  if (incentive) userToUpdate.incentive = incentive;
 
   if (req.file) {
     const profileImage = await uploadToCloudinary(req.file);

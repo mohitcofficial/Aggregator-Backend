@@ -265,6 +265,8 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
     email,
     followUpNote,
     followUpID,
+    convertedAt,
+    assignedTo,
   } = req.body;
 
   const id = req.params.id;
@@ -297,7 +299,7 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
 
   if (!lead) return next(new ErrorHandler("Lead Not Found!", 404));
 
-  const isAdmin = req.user.role === "admin";
+  const isAdmin = ["admin", "super_admin"].includes(req.user.role);
   const isAssignedEmployee =
     lead.assignedTo && lead.assignedTo.toString() === req.user._id.toString();
 
@@ -347,6 +349,8 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
   if (email) updateData.email = email;
   if (source) updateData.source = source;
   if (remark) updateData.remark = remark;
+  if (convertedAt) updateData.convertedAt = convertedAt;
+  if (assignedTo) updateData.assignedTo = assignedTo;
   if (profit !== undefined) updateData.profit = profit;
 
   if (status === "converted" && !lead.convertedAt) {

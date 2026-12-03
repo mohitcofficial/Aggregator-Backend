@@ -57,6 +57,7 @@ import city from "./routes/cityRoutes.js";
 import location from "./routes/locationRoutes.js";
 import lead from "./routes/leadRoutes.js";
 import quotation from "./routes/quotationRoutes.js";
+import dashboard from "./routes/dashboardRoutes.js";
 
 app.use("/api/v1", admin);
 app.use("/api/v1", sales);
@@ -66,6 +67,7 @@ app.use("/api/v1", location);
 app.use("/api/v1", lead);
 app.use("/api/v1/client", user);
 app.use("/api/v1", quotation);
+app.use("/api/v1", dashboard);
 
 app.use(ErrorMiddleware);
 export default app;

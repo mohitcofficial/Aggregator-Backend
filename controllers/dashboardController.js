@@ -1,0 +1,1059 @@
+import mongoose from "mongoose";
+import { User } from "../models/User.js";
+import { Lead } from "../models/Lead.js";
+import { catchAsyncError } from "../middleware/catchAsyncError.js";
+import ErrorHandler from "../utils/ErrorHandler.js";
+
+// --------------------------------------------------
+// DATE HELPERS
+// --------------------------------------------------
+
+const parseDate = (date, endOfDay = false) => {
+  if (!date) return null;
+
+  let parsed;
+
+  // Handle YYYY-MM-DD as local dates
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const [year, month, day] = date.split("-").map(Number);
+
+    parsed = new Date(year, month - 1, day);
+
+    // Reject invalid dates like 2026-02-30
+    if (
+      parsed.getFullYear() !== year ||
+      parsed.getMonth() !== month - 1 ||
+      parsed.getDate() !== day
+    ) {
+      return null;
+    }
+  } else {
+    // Handle ISO strings and other standard date strings
+    parsed = new Date(date);
+
+    if (isNaN(parsed.getTime())) return null;
+  }
+
+  if (endOfDay) {
+    parsed.setHours(23, 59, 59, 999);
+  } else {
+    parsed.setHours(0, 0, 0, 0);
+  }
+
+  return parsed;
+};
+
+const getDateRanges = (startDate, endDate) => {
+  const start = parseDate(startDate);
+  const end = parseDate(endDate, true);
+
+  if (!start || !end || start > end) return null;
+
+  // Same dates in previous month
+  const previousStart = new Date(start);
+  previousStart.setMonth(previousStart.getMonth() - 1);
+
+  const previousEnd = new Date(end);
+  previousEnd.setMonth(previousEnd.getMonth() - 1);
+
+  return {
+    current: {
+      start,
+      end,
+    },
+    previous: {
+      start: previousStart,
+      end: previousEnd,
+    },
+  };
+};
+
+// --------------------------------------------------
+// AGGREGATE LEAD PERFORMANCE
+// --------------------------------------------------
+
+const getEmployeeStats = async (employeeIds, range) => {
+  return Lead.aggregate([
+    {
+      $match: {
+        assignedTo: {
+          $in: employeeIds,
+        },
+        createdAt: {
+          $gte: range.start,
+          $lte: range.end,
+        },
+      },
+    },
+    {
+      $addFields: {
+        followUpCount: {
+          $size: {
+            $ifNull: ["$followUps", []],
+          },
+        },
+      },
+    },
+    {
+      $group: {
+        _id: "$assignedTo",
+
+        totalLeads: {
+          $sum: 1,
+        },
+
+        totalConversions: {
+          $sum: {
+            $cond: [{ $eq: ["$status", "converted"] }, 1, 0],
+          },
+        },
+
+        totalFollowups: {
+          $sum: "$followUpCount",
+        },
+
+        totalProfit: {
+          $sum: {
+            $ifNull: ["$profit", 0],
+          },
+        },
+      },
+    },
+  ]);
+};
+
+// --------------------------------------------------
+// KPI COMPARISON
+// --------------------------------------------------
+
+const createComparison = (current, previous) => {
+  const difference = current - previous;
+
+  let percentage = null;
+  let direction = "same";
+  let comparisonStatus = "normal";
+
+  if (difference > 0) direction = "ahead";
+  if (difference < 0) direction = "behind";
+
+  if (previous === 0) {
+    if (current > 0) {
+      direction = "ahead";
+      comparisonStatus = "new";
+    } else {
+      percentage = 0;
+    }
+  } else {
+    percentage = Number(((difference / Math.abs(previous)) * 100).toFixed(2));
+  }
+
+  return {
+    current: Number(current.toFixed(2)),
+    previous: Number(previous.toFixed(2)),
+    difference: Number(difference.toFixed(2)),
+    percentage,
+    direction,
+    comparisonStatus,
+  };
+};
+
+// --------------------------------------------------
+// CALCULATE TOTALS
+// --------------------------------------------------
+
+const calculateTotals = (stats) => {
+  return stats.reduce(
+    (acc, item) => {
+      acc.totalLeads += item.totalLeads || 0;
+      acc.totalConversions += item.totalConversions || 0;
+      acc.totalFollowups += item.totalFollowups || 0;
+      acc.totalProfit += item.totalProfit || 0;
+
+      return acc;
+    },
+    {
+      totalLeads: 0,
+      totalConversions: 0,
+      totalFollowups: 0,
+      totalProfit: 0,
+    },
+  );
+};
+
+// --------------------------------------------------
+// DASHBOARD CONTROLLER
+// --------------------------------------------------
+
+export const getSalesDashboardData = catchAsyncError(async (req, res) => {
+  try {
+    const { startDate, endDate, employeeId = "all" } = req.query;
+
+    // 1. Validate dates
+
+    const ranges = getDateRanges(startDate, endDate);
+
+    if (!ranges) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Invalid date range. Please provide valid startDate and endDate.",
+      });
+    }
+
+    // 2. Get employees
+
+    const userFilter = {
+      isActive: true,
+    };
+
+    if (req.user.role === "sales") {
+      userFilter._id = req.user._id;
+    } else if (employeeId !== "all") {
+      if (!mongoose.Types.ObjectId.isValid(employeeId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid employee ID.",
+        });
+      }
+
+      userFilter._id = new mongoose.Types.ObjectId(employeeId);
+    }
+
+    const employees = await User.find(userFilter)
+      .select("name profileImage role target")
+      .lean();
+
+    if (
+      employeeId !== "all" &&
+      req.user.role !== "sales" &&
+      !employees.length
+    ) {
+      return res.status(404).json({
+        success: false,
+        message: "Employee not found.",
+      });
+    }
+
+    const employeeIds = employees.map((employee) => employee._id);
+
+    // 3. Debug information
+
+    // console.log("========== SALES DASHBOARD ==========");
+    // console.log("Current Range:", ranges.current);
+    // console.log("Previous Range:", ranges.previous);
+    // console.log("Employee IDs:", employeeIds);
+    // console.log("=====================================");
+
+    // 4. No employees found
+
+    if (!employeeIds.length) {
+      const zeroKpi = createComparison(0, 0);
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          filters: {
+            startDate,
+            endDate,
+            employeeId,
+            previousStartDate: ranges.previous.start,
+            previousEndDate: ranges.previous.end,
+          },
+          kpis: {
+            totalLeads: zeroKpi,
+            totalConversions: zeroKpi,
+            conversionRate: {
+              ...zeroKpi,
+              percentagePointDifference: 0,
+            },
+            avgFollowups: zeroKpi,
+            totalProfit: zeroKpi,
+            targetAchievement: zeroKpi,
+          },
+          employeePerformance: [],
+        },
+      });
+    }
+
+    // 5. Fetch current and previous statistics
+
+    const [currentStats, previousStats, matchingLeadCount] = await Promise.all([
+      getEmployeeStats(employeeIds, ranges.current),
+      getEmployeeStats(employeeIds, ranges.previous),
+
+      Lead.countDocuments({
+        assignedTo: { $in: employeeIds },
+        createdAt: {
+          $gte: ranges.current.start,
+          $lte: ranges.current.end,
+        },
+      }),
+    ]);
+
+    // console.log("Matching Current Leads:", matchingLeadCount);
+    // console.log("Current Stats:", currentStats);
+    // console.log("Previous Stats:", previousStats);
+
+    // 6. Create performance maps
+
+    const currentMap = new Map(
+      currentStats.map((item) => [item._id.toString(), item]),
+    );
+
+    // 7. Calculate overall totals
+
+    const currentTotals = calculateTotals(currentStats);
+    const previousTotals = calculateTotals(previousStats);
+
+    // 8. Calculate KPI values
+
+    const getKpiValues = (totals) => {
+      const conversionRate = totals.totalLeads
+        ? (totals.totalConversions / totals.totalLeads) * 100
+        : 0;
+
+      const avgFollowups = totals.totalLeads
+        ? totals.totalFollowups / totals.totalLeads
+        : 0;
+
+      const totalTarget = employees.reduce(
+        (sum, employee) => sum + (Number(employee.target) || 0),
+        0,
+      );
+
+      const targetAchievement = totalTarget
+        ? (totals.totalProfit / totalTarget) * 100
+        : 0;
+
+      return {
+        totalLeads: totals.totalLeads,
+        totalConversions: totals.totalConversions,
+        conversionRate,
+        avgFollowups,
+        totalProfit: totals.totalProfit,
+        targetAchievement,
+      };
+    };
+
+    const currentKpis = getKpiValues(currentTotals);
+    const previousKpis = getKpiValues(previousTotals);
+
+    // 9. Create KPI comparisons
+
+    const kpis = {};
+
+    Object.keys(currentKpis).forEach((key) => {
+      kpis[key] = createComparison(currentKpis[key], previousKpis[key]);
+    });
+
+    kpis.conversionRate.percentagePointDifference = Number(
+      (currentKpis.conversionRate - previousKpis.conversionRate).toFixed(2),
+    );
+
+    // 10. Employee performance
+
+    const employeePerformance = employees.map((employee) => {
+      const id = employee._id.toString();
+
+      const stats = currentMap.get(id) || {};
+
+      const totalLeads = stats.totalLeads || 0;
+      const totalConversions = stats.totalConversions || 0;
+      const totalFollowups = stats.totalFollowups || 0;
+      const totalProfit = stats.totalProfit || 0;
+
+      const target = Number(employee.target) || 0;
+
+      const conversionRate = totalLeads
+        ? (totalConversions / totalLeads) * 100
+        : 0;
+
+      const avgFollowups = totalLeads ? totalFollowups / totalLeads : 0;
+
+      const targetAchievement = target ? (totalProfit / target) * 100 : 0;
+
+      return {
+        employeeId: employee._id,
+        employeeRole: employee.role,
+        employeeName: employee.name,
+        email: employee.email,
+        profileImage: employee.profileImage,
+
+        leadsTaken: totalLeads,
+        avgFollowups: Number(avgFollowups.toFixed(2)),
+
+        conversion: totalConversions,
+        conversionRate: Number(conversionRate.toFixed(2)),
+
+        profit: totalProfit,
+        target,
+
+        targetAchievement: Number(targetAchievement.toFixed(2)),
+      };
+    });
+
+    // 11. Sort by profit
+
+    employeePerformance.sort((a, b) => b.profit - a.profit);
+
+    // 12. Response
+
+    return res.status(200).json({
+      success: true,
+
+      data: {
+        filters: {
+          startDate,
+          endDate,
+          employeeId,
+
+          previousStartDate: ranges.previous.start,
+          previousEndDate: ranges.previous.end,
+        },
+
+        kpis,
+
+        employeePerformance,
+      },
+    });
+  } catch (error) {
+    console.error("Sales Dashboard Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch sales dashboard data.",
+      error: error.message,
+    });
+  }
+});
+
+const TIME_ZONE = "Asia/Kolkata";
+const OFFSET = 330 * 60 * 1000;
+
+// Get current and previous month boundaries
+const getMonthBoundaries = () => {
+  const now = new Date();
+
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: TIME_ZONE,
+    year: "numeric",
+    month: "numeric",
+  }).formatToParts(now);
+
+  const year = Number(parts.find((p) => p.type === "year").value);
+  const month = Number(parts.find((p) => p.type === "month").value);
+
+  const toISTDate = (y, m, day) => new Date(Date.UTC(y, m - 1, day) - OFFSET);
+
+  const currentStart = toISTDate(year, month, 1);
+
+  const previousStart =
+    month === 1 ? toISTDate(year - 1, 12, 1) : toISTDate(year, month - 1, 1);
+
+  return {
+    currentStart,
+    currentEnd: now,
+
+    previousStart,
+    previousEnd: currentStart,
+
+    currentMonth: month,
+    currentYear: year,
+
+    previousMonth: month === 1 ? 12 : month - 1,
+    previousYear: month === 1 ? year - 1 : year,
+  };
+};
+
+const getWeeklyData = async ({
+  dateField,
+  startDate,
+  endDate,
+  employeeId,
+  calculateProfit = false,
+}) => {
+  const match = {
+    [dateField]: {
+      $gte: startDate,
+      $lt: endDate,
+    },
+  };
+
+  // Employee filter
+  // If employeeId is null, fetch overall company data
+  if (employeeId) {
+    match.assignedTo = employeeId;
+  }
+
+  // Profit only from converted leads
+  if (calculateProfit) {
+    match.status = "converted";
+  }
+
+  const pipeline = [
+    {
+      $match: match,
+    },
+    {
+      $project: {
+        dateParts: {
+          $dateToParts: {
+            date: `$${dateField}`,
+            timezone: TIME_ZONE,
+          },
+        },
+        profit: 1,
+      },
+    },
+    {
+      $project: {
+        year: "$dateParts.year",
+        month: "$dateParts.month",
+        week: {
+          $ceil: {
+            $divide: ["$dateParts.day", 7],
+          },
+        },
+        profit: 1,
+      },
+    },
+    {
+      $group: {
+        _id: {
+          year: "$year",
+          month: "$month",
+          week: "$week",
+        },
+        value: calculateProfit
+          ? {
+              $sum: {
+                $ifNull: ["$profit", 0],
+              },
+            }
+          : {
+              $sum: 1,
+            },
+      },
+    },
+  ];
+
+  return Lead.aggregate(pipeline);
+};
+
+// Combine weekly data for all three metrics
+const formatWeeklyComparison = ({
+  currentLeads,
+  previousLeads,
+  currentConversions,
+  previousConversions,
+  currentProfit,
+  previousProfit,
+  dates,
+}) => {
+  const getValue = (data, month, year, week) => {
+    const result = data.find(
+      (item) =>
+        item._id.month === month &&
+        item._id.year === year &&
+        item._id.week === week,
+    );
+
+    return result?.value || 0;
+  };
+
+  return Array.from({ length: 5 }, (_, index) => {
+    const week = index + 1;
+
+    return {
+      week: `W${week}`,
+
+      leads: {
+        current: getValue(
+          currentLeads,
+          dates.currentMonth,
+          dates.currentYear,
+          week,
+        ),
+        previous: getValue(
+          previousLeads,
+          dates.previousMonth,
+          dates.previousYear,
+          week,
+        ),
+      },
+
+      conversions: {
+        current: getValue(
+          currentConversions,
+          dates.currentMonth,
+          dates.currentYear,
+          week,
+        ),
+        previous: getValue(
+          previousConversions,
+          dates.previousMonth,
+          dates.previousYear,
+          week,
+        ),
+      },
+
+      profit: {
+        current: getValue(
+          currentProfit,
+          dates.currentMonth,
+          dates.currentYear,
+          week,
+        ),
+        previous: getValue(
+          previousProfit,
+          dates.previousMonth,
+          dates.previousYear,
+          week,
+        ),
+      },
+    };
+  });
+};
+
+// Main Sales Overview Controller
+export const getSalesOverview = catchAsyncError(async (req, res, next) => {
+  var { assignedTo } = req.query;
+
+  if (assignedTo === "all") assignedTo = null;
+
+  // Validate employee ID if provided
+  if (assignedTo && !mongoose.Types.ObjectId.isValid(assignedTo)) {
+    return next(new ErrorHandler("Invalid employee ID", 400));
+  }
+
+  // Null means overall company data
+  const employeeId = assignedTo
+    ? new mongoose.Types.ObjectId(assignedTo)
+    : null;
+
+  const dates = getMonthBoundaries();
+
+  // Run all six aggregations concurrently
+  const [
+    currentLeads,
+    previousLeads,
+    currentConversions,
+    previousConversions,
+    currentProfit,
+    previousProfit,
+  ] = await Promise.all([
+    // Current month leads
+    getWeeklyData({
+      dateField: "createdAt",
+      startDate: dates.currentStart,
+      endDate: dates.currentEnd,
+      employeeId,
+    }),
+
+    // Previous month leads
+    getWeeklyData({
+      dateField: "createdAt",
+      startDate: dates.previousStart,
+      endDate: dates.previousEnd,
+      employeeId,
+    }),
+
+    // Current month conversions
+    getWeeklyData({
+      dateField: "convertedAt",
+      startDate: dates.currentStart,
+      endDate: dates.currentEnd,
+      employeeId,
+    }),
+
+    // Previous month conversions
+    getWeeklyData({
+      dateField: "convertedAt",
+      startDate: dates.previousStart,
+      endDate: dates.previousEnd,
+      employeeId,
+    }),
+
+    // Current month profit
+    getWeeklyData({
+      dateField: "convertedAt",
+      startDate: dates.currentStart,
+      endDate: dates.currentEnd,
+      employeeId,
+      calculateProfit: true,
+    }),
+
+    // Previous month profit
+    getWeeklyData({
+      dateField: "convertedAt",
+      startDate: dates.previousStart,
+      endDate: dates.previousEnd,
+      employeeId,
+      calculateProfit: true,
+    }),
+  ]);
+
+  // Format weekly comparison
+  const weeks = formatWeeklyComparison({
+    currentLeads,
+    previousLeads,
+    currentConversions,
+    previousConversions,
+    currentProfit,
+    previousProfit,
+    dates,
+  });
+
+  //   console.log(currentLeads);
+  //   console.log(previousLeads);
+  //   console.log(currentConversions);
+  //   console.log(previousConversions);
+
+  // Calculate current and previous totals
+  const getTotal = (metric, period) =>
+    weeks.reduce((total, item) => total + item[metric][period], 0);
+
+  const summary = {
+    leads: {
+      current: getTotal("leads", "current"),
+      previous: getTotal("leads", "previous"),
+    },
+
+    conversions: {
+      current: getTotal("conversions", "current"),
+      previous: getTotal("conversions", "previous"),
+    },
+
+    profit: {
+      current: getTotal("profit", "current"),
+      previous: getTotal("profit", "previous"),
+    },
+  };
+
+  res.status(200).json({
+    success: true,
+    message: "Sales overview fetched successfully",
+
+    data: {
+      scope: employeeId ? "employee" : "overall",
+
+      employeeId: employeeId || null,
+
+      period: {
+        current: "Current Month",
+        previous: "Previous Month",
+      },
+
+      summary,
+
+      weeks,
+    },
+  });
+});
+
+// ==================================================================================
+
+export const getMonthlyRevenue = catchAsyncError(async (req, res, next) => {
+  var { year, assignedTo } = req.query;
+  if (assignedTo === "all") assignedTo = null;
+
+  const selectedYear = Number(year) || new Date().getFullYear();
+
+  // Validate year
+  if (
+    !Number.isInteger(selectedYear) ||
+    selectedYear < 2000 ||
+    selectedYear > 2100
+  ) {
+    return next(new ErrorHandler("Invalid year", 400));
+  }
+
+  // Validate employee ID if provided
+  if (assignedTo && !mongoose.Types.ObjectId.isValid(assignedTo)) {
+    return next(new ErrorHandler("Invalid employee ID", 400));
+  }
+
+  const employeeId = assignedTo
+    ? new mongoose.Types.ObjectId(assignedTo)
+    : null;
+
+  const TIME_ZONE = "Asia/Kolkata";
+  const OFFSET = 330 * 60 * 1000;
+
+  // IST year boundaries
+  const startDate = new Date(Date.UTC(selectedYear, 0, 1) - OFFSET);
+
+  const endDate = new Date(Date.UTC(selectedYear + 1, 0, 1) - OFFSET);
+
+  // Build aggregation match
+  const match = {
+    status: "converted",
+    convertedAt: {
+      $gte: startDate,
+      $lt: endDate,
+    },
+  };
+
+  // Filter by employee if selected
+  if (employeeId) {
+    match.assignedTo = employeeId;
+  }
+
+  // Aggregate monthly profit
+  const monthlyRevenue = await Lead.aggregate([
+    {
+      $match: match,
+    },
+    {
+      $project: {
+        profit: 1,
+        dateParts: {
+          $dateToParts: {
+            date: "$convertedAt",
+            timezone: TIME_ZONE,
+          },
+        },
+      },
+    },
+    {
+      $group: {
+        _id: "$dateParts.month",
+        revenue: {
+          $sum: {
+            $ifNull: ["$profit", 0],
+          },
+        },
+      },
+    },
+    {
+      $sort: {
+        _id: 1,
+      },
+    },
+  ]);
+
+  // Month labels
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+
+  // Ensure all 12 months are returned
+  const monthlyData = months.map((month, index) => {
+    const result = monthlyRevenue.find((item) => item._id === index + 1);
+
+    return {
+      month,
+      thisYear: result?.revenue || 0,
+    };
+  });
+
+  // Calculate annual total
+  const totalRevenue = monthlyData.reduce(
+    (total, item) => total + item.thisYear,
+    0,
+  );
+
+  res.status(200).json({
+    success: true,
+    message: "Monthly revenue fetched successfully",
+    data: {
+      year: selectedYear,
+      scope: employeeId ? "employee" : "overall",
+      employeeId: employeeId || null,
+      totalRevenue,
+      monthlyData,
+    },
+  });
+});
+
+export const getLeadFunnel = catchAsyncError(async (req, res, next) => {
+  var { assignedTo, startDate, endDate } = req.query;
+  if (assignedTo === "all") assignedTo = null;
+
+  const TIME_ZONE = "Asia/Kolkata";
+  const OFFSET = 330 * 60 * 1000;
+
+  // Validate employee ID
+  if (assignedTo && !mongoose.Types.ObjectId.isValid(assignedTo)) {
+    return next(new ErrorHandler("Invalid employee ID", 400));
+  }
+
+  // Both dates must be provided together
+  if (Boolean(startDate) !== Boolean(endDate)) {
+    return next(
+      new ErrorHandler("Both startDate and endDate are required", 400),
+    );
+  }
+
+  // Convert YYYY-MM-DD into IST date
+  const toISTDate = (date) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return null;
+    }
+
+    const [year, month, day] = date.split("-").map(Number);
+
+    const utcDate = new Date(Date.UTC(year, month - 1, day) - OFFSET);
+
+    const check = new Date(Date.UTC(year, month - 1, day));
+
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() + 1 !== month ||
+      check.getUTCDate() !== day
+    ) {
+      return null;
+    }
+
+    return utcDate;
+  };
+
+  let rangeStart;
+  let rangeEnd;
+
+  if (startDate && endDate) {
+    rangeStart = toISTDate(startDate);
+    const end = toISTDate(endDate);
+
+    if (!rangeStart || !end) {
+      return next(new ErrorHandler("Invalid date format. Use YYYY-MM-DD", 400));
+    }
+
+    if (rangeStart > end) {
+      return next(
+        new ErrorHandler("startDate cannot be greater than endDate", 400),
+      );
+    }
+
+    // Include the complete end date
+    rangeEnd = new Date(end.getTime() + 24 * 60 * 60 * 1000);
+  } else {
+    // Default: Current month
+    const now = new Date();
+
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: TIME_ZONE,
+      year: "numeric",
+      month: "numeric",
+    }).formatToParts(now);
+
+    const year = Number(parts.find((p) => p.type === "year").value);
+
+    const month = Number(parts.find((p) => p.type === "month").value);
+
+    rangeStart = new Date(Date.UTC(year, month - 1, 1) - OFFSET);
+
+    rangeEnd = now;
+  }
+
+  const employeeId = assignedTo
+    ? new mongoose.Types.ObjectId(assignedTo)
+    : null;
+
+  // Build aggregation match
+  const match = {
+    createdAt: {
+      $gte: rangeStart,
+      $lt: rangeEnd,
+    },
+  };
+
+  // Employee filter (optional)
+  if (employeeId) {
+    match.assignedTo = employeeId;
+  }
+
+  // Aggregate funnel stages
+  const [result] = await Lead.aggregate([
+    {
+      $match: match,
+    },
+    {
+      $facet: {
+        totalLeads: [
+          {
+            $count: "count",
+          },
+        ],
+
+        interested: [
+          {
+            $match: {
+              status: {
+                $in: ["interested", "converted"],
+              },
+            },
+          },
+          {
+            $count: "count",
+          },
+        ],
+
+        converted: [
+          {
+            $match: {
+              status: "converted",
+            },
+          },
+          {
+            $count: "count",
+          },
+        ],
+      },
+    },
+  ]);
+
+  // Extract counts
+  const totalLeads = result.totalLeads[0]?.count || 0;
+
+  const interested = result.interested[0]?.count || 0;
+
+  const converted = result.converted[0]?.count || 0;
+
+  // Calculate percentages
+  const percentage = (value, total) =>
+    total > 0 ? Number(((value / total) * 100).toFixed(1)) : 0;
+
+  res.status(200).json({
+    success: true,
+    message: "Lead funnel fetched successfully",
+
+    data: {
+      scope: employeeId ? "employee" : "overall",
+      employeeId: employeeId || null,
+
+      period: {
+        startDate: rangeStart,
+        endDate: rangeEnd,
+      },
+
+      funnel: {
+        leads: {
+          count: totalLeads,
+          percentage: 100,
+        },
+
+        interested: {
+          count: interested,
+          percentage: percentage(interested, totalLeads),
+        },
+
+        converted: {
+          count: converted,
+          percentage: percentage(converted, totalLeads),
+        },
+      },
+    },
+  });
+});

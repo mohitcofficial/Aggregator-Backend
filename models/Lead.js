@@ -51,6 +51,7 @@ const leadSchema = new mongoose.Schema(
         "mailing_address",
         "collaboration",
         "coworking",
+        "others",
       ],
     },
 

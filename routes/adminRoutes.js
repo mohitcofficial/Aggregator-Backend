@@ -43,7 +43,7 @@ router
   .route("/users")
   .get(isAuthenticated, authorizeRoles("super_admin", "admin"), getAllUsers);
 router
-  .route("/user/delete")
+  .route("/user/delete/:id")
   .delete(isAuthenticated, authorizeRoles("super_admin", "admin"), deleteUser);
 router
   .route("/user/update/:id")
