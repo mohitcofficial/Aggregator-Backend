@@ -15,7 +15,7 @@ app.set("trust proxy", 1);
 
 const limiter = rateLimit({
   windowMs: 10 * 1000,
-  limit: 20,
+  limit: 50,
   standardHeaders: "draft-7",
   message: "Too many request, please try again later",
 });

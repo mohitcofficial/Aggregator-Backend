@@ -11,9 +11,24 @@ import {
   deleteLeadFollowUp,
   updateLeadFollowUp,
   createLeadFollowUp,
+  updateLeadCreatedAt,
 } from "../controllers/leadController.js";
+import { getAllLeadActivities } from "../controllers/leadActivityController.js";
 
 const router = express.Router();
+
+router.get(
+  "/activities",
+  isAuthenticated,
+  authorizeRoles("super_admin", "admin"),
+  getAllLeadActivities,
+);
+router.put(
+  "/lead/created-at/:leadId",
+  isAuthenticated,
+  authorizeRoles("super_admin", "admin", "sales"),
+  updateLeadCreatedAt,
+);
 
 router
   .route("/lead/:id")

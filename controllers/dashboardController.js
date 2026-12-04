@@ -189,7 +189,6 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
     const { startDate, endDate, employeeId = "all" } = req.query;
 
     // 1. Validate dates
-
     const ranges = getDateRanges(startDate, endDate);
 
     if (!ranges) {
@@ -201,7 +200,6 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
     }
 
     // 2. Get employees
-
     const userFilter = {
       isActive: true,
     };
@@ -220,7 +218,7 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
     }
 
     const employees = await User.find(userFilter)
-      .select("name profileImage role target")
+      .select("name email profileImage role target")
       .lean();
 
     if (
@@ -236,85 +234,56 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
 
     const employeeIds = employees.map((employee) => employee._id);
 
-    // 3. Debug information
+    // 3. Fetch overall lead counts
+    const leadFilter = {
+      createdAt: {
+        $gte: ranges.current.start,
+        $lte: ranges.current.end,
+      },
+    };
 
-    // console.log("========== SALES DASHBOARD ==========");
-    // console.log("Current Range:", ranges.current);
-    // console.log("Previous Range:", ranges.previous);
-    // console.log("Employee IDs:", employeeIds);
-    // console.log("=====================================");
+    const previousLeadFilter = {
+      createdAt: {
+        $gte: ranges.previous.start,
+        $lte: ranges.previous.end,
+      },
+    };
 
-    // 4. No employees found
-
-    if (!employeeIds.length) {
-      const zeroKpi = createComparison(0, 0);
-
-      return res.status(200).json({
-        success: true,
-        data: {
-          filters: {
-            startDate,
-            endDate,
-            employeeId,
-            previousStartDate: ranges.previous.start,
-            previousEndDate: ranges.previous.end,
-          },
-          kpis: {
-            totalLeads: zeroKpi,
-            totalConversions: zeroKpi,
-            conversionRate: {
-              ...zeroKpi,
-              percentagePointDifference: 0,
-            },
-            avgFollowups: zeroKpi,
-            totalProfit: zeroKpi,
-            targetAchievement: zeroKpi,
-          },
-          employeePerformance: [],
-        },
-      });
+    // Apply employee filter only when a specific employee is selected
+    if (employeeId !== "all") {
+      leadFilter.assignedTo = employeeIds[0];
+      previousLeadFilter.assignedTo = employeeIds[0];
     }
 
-    // 5. Fetch current and previous statistics
+    const [currentTotalLeads, previousTotalLeads, currentStats, previousStats] =
+      await Promise.all([
+        Lead.countDocuments(leadFilter),
 
-    const [currentStats, previousStats, matchingLeadCount] = await Promise.all([
-      getEmployeeStats(employeeIds, ranges.current),
-      getEmployeeStats(employeeIds, ranges.previous),
+        Lead.countDocuments(previousLeadFilter),
 
-      Lead.countDocuments({
-        assignedTo: { $in: employeeIds },
-        createdAt: {
-          $gte: ranges.current.start,
-          $lte: ranges.current.end,
-        },
-      }),
-    ]);
+        employeeIds.length ? getEmployeeStats(employeeIds, ranges.current) : [],
 
-    // console.log("Matching Current Leads:", matchingLeadCount);
-    // console.log("Current Stats:", currentStats);
-    // console.log("Previous Stats:", previousStats);
+        employeeIds.length
+          ? getEmployeeStats(employeeIds, ranges.previous)
+          : [],
+      ]);
 
-    // 6. Create performance maps
-
+    // 4. Create employee performance maps
     const currentMap = new Map(
       currentStats.map((item) => [item._id.toString(), item]),
     );
 
-    // 7. Calculate overall totals
-
+    // 5. Calculate employee-based totals
     const currentTotals = calculateTotals(currentStats);
     const previousTotals = calculateTotals(previousStats);
 
-    // 8. Calculate KPI values
-
-    const getKpiValues = (totals) => {
-      const conversionRate = totals.totalLeads
-        ? (totals.totalConversions / totals.totalLeads) * 100
+    // 6. Calculate overall KPI values
+    const getKpiValues = (totals, totalLeads) => {
+      const conversionRate = totalLeads
+        ? (totals.totalConversions / totalLeads) * 100
         : 0;
 
-      const avgFollowups = totals.totalLeads
-        ? totals.totalFollowups / totals.totalLeads
-        : 0;
+      const avgFollowups = totalLeads ? totals.totalFollowups / totalLeads : 0;
 
       const totalTarget = employees.reduce(
         (sum, employee) => sum + (Number(employee.target) || 0),
@@ -326,7 +295,7 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
         : 0;
 
       return {
-        totalLeads: totals.totalLeads,
+        totalLeads,
         totalConversions: totals.totalConversions,
         conversionRate,
         avgFollowups,
@@ -335,11 +304,11 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       };
     };
 
-    const currentKpis = getKpiValues(currentTotals);
-    const previousKpis = getKpiValues(previousTotals);
+    const currentKpis = getKpiValues(currentTotals, currentTotalLeads);
 
-    // 9. Create KPI comparisons
+    const previousKpis = getKpiValues(previousTotals, previousTotalLeads);
 
+    // 7. Create KPI comparisons
     const kpis = {};
 
     Object.keys(currentKpis).forEach((key) => {
@@ -350,8 +319,7 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       (currentKpis.conversionRate - previousKpis.conversionRate).toFixed(2),
     );
 
-    // 10. Employee performance
-
+    // 8. Employee performance
     const employeePerformance = employees.map((employee) => {
       const id = employee._id.toString();
 
@@ -392,12 +360,10 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       };
     });
 
-    // 11. Sort by profit
-
+    // 9. Sort by profit
     employeePerformance.sort((a, b) => b.profit - a.profit);
 
-    // 12. Response
-
+    // 10. Response
     return res.status(200).json({
       success: true,
 
