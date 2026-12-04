@@ -10,17 +10,12 @@ import {
 } from "../utils/cloudinary.js";
 
 export const createAdmin = catchAsyncError(async (req, res, next) => {
-  const { name, email, phone, password, securityKey } = req.body;
+  const { name, email, phone, password } = req.body;
 
   if (!name) return next(new ErrorHandler("Please provide name", 400));
   if (!email) return next(new ErrorHandler("Please provide email", 400));
   if (!phone) return next(new ErrorHandler("Please provide phone", 400));
   if (!password) return next(new ErrorHandler("Please provide password", 400));
-
-  if (!securityKey)
-    return next(new ErrorHandler("Security key required for admin", 400));
-  if (securityKey !== process.env.SECURITY_KEY)
-    return next(new ErrorHandler("Invalid security key", 401));
 
   const existingUser = await User.findOne({ email });
 
@@ -28,14 +23,12 @@ export const createAdmin = catchAsyncError(async (req, res, next) => {
     return next(new ErrorHandler("User already exists with this email", 400));
   }
   const role = "admin";
-  const isSuperAdmin = true;
   const user = await User.create({
     name,
     email,
     password,
     role,
     phone,
-    isSuperAdmin,
   });
 
   res.status(201).json({
