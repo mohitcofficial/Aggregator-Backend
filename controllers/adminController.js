@@ -117,21 +117,40 @@ export const updateUserProfile = catchAsyncError(async (req, res, next) => {
   const isAdmin = req.user.role === "admin";
   const isSuperAdmin = req.user.role === "super_admin";
 
-  if (!isSelf && !isAdmin && !isSuperAdmin)
+  // Only self, admin, or super admin can update
+  if (!isSelf && !isAdmin && !isSuperAdmin) {
     return next(new ErrorHandler("Access denied", 403));
+  }
 
-  if (isAdmin && userToUpdate.role === "super_admin")
-    return next(new ErrorHandler("Access denied", 403));
+  // Admin restrictions
+  if (isAdmin) {
+    // Admin cannot update another admin or super admin
+    if (["admin", "super_admin"].includes(userToUpdate.role)) {
+      return next(new ErrorHandler("Access denied", 403));
+    }
+  }
 
-  if (isAdmin && userToUpdate.role === "admin")
-    return next(new ErrorHandler("Admins Cannot Update Another Admins", 403));
-
-  if (isSelf && !isActive)
-    return next(new ErrorHandler("You Cannot Deactivate Your Account", 403));
-  if (userToUpdate.role === "admin" && !isSuperAdmin)
+  // Only super admin can update admin accounts
+  if (userToUpdate.role === "admin" && !isSelf && !isSuperAdmin) {
     return next(
-      new ErrorHandler("Only super admin can change admin details", 403),
+      new ErrorHandler("Only super admin can update admin details", 403),
     );
+  }
+
+  // Prevent self-deactivation
+  if (isSelf && req.body.isActive === false) {
+    return next(new ErrorHandler("You cannot deactivate your account", 403));
+  }
+
+  // Only super admin can change roles
+  if (req.body.role !== undefined && (!isSuperAdmin || isSelf)) {
+    return next(new ErrorHandler("Only super admin can change roles", 403));
+  }
+
+  // Prevent self role modification even for super admin
+  if (isSelf && req.body.role !== undefined) {
+    return next(new ErrorHandler("You cannot change your own role", 403));
+  }
 
   userToUpdate.isActive = isActive;
   if (name) userToUpdate.name = name;
