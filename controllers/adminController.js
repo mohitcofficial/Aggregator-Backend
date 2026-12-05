@@ -125,7 +125,7 @@ export const updateUserProfile = catchAsyncError(async (req, res, next) => {
   // Admin restrictions
   if (isAdmin) {
     // Admin cannot update another admin or super admin
-    if (["admin", "super_admin"].includes(userToUpdate.role) && !self) {
+    if (["admin", "super_admin"].includes(userToUpdate.role) && !isSelf) {
       return next(new ErrorHandler("Access denied", 403));
     }
   }
