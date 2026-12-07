@@ -12,6 +12,7 @@ import {
   updateLeadFollowUp,
   createLeadFollowUp,
   updateLeadCreatedAt,
+  assignLeadToMe,
 } from "../controllers/leadController.js";
 import { getAllLeadActivities } from "../controllers/leadActivityController.js";
 
@@ -28,6 +29,12 @@ router.put(
   isAuthenticated,
   authorizeRoles("super_admin", "admin", "sales"),
   updateLeadCreatedAt,
+);
+router.get(
+  "/lead/assign-me/:leadId",
+  isAuthenticated,
+  authorizeRoles("super_admin", "admin", "sales"),
+  assignLeadToMe,
 );
 
 router

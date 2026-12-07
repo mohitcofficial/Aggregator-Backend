@@ -554,6 +554,60 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
   });
 });
 
+export const assignLeadToMe = catchAsyncError(async (req, res, next) => {
+  const { leadId } = req.params;
+
+  if (!leadId) {
+    return next(new ErrorHandler("Lead ID is required", 400));
+  }
+
+  const lead = await Lead.findById(leadId);
+
+  if (!lead) {
+    return next(new ErrorHandler("Lead not found", 404));
+  }
+
+  if (req.user.role === "sales") {
+    // Already assigned to someone
+    if (lead.assignedTo) {
+      if (lead.assignedTo.toString() === req.user._id.toString()) {
+        return next(new ErrorHandler("Lead already assigned to you!", 400));
+      }
+
+      return next(new ErrorHandler("Lead already taken by another user!", 400));
+    }
+  }
+
+  const previousAssignedTo = lead.assignedTo;
+
+  lead.assignedTo = req.user._id;
+
+  await lead.save();
+
+  // Log lead activity
+  await safeLogLeadActivity({
+    leadId: lead._id,
+    performedBy: req.user._id,
+    activityType: "assigned",
+    description: `Lead assigned to ${req.user.name}`,
+    metadata: {
+      changes: [
+        {
+          field: "assignedTo",
+          oldValue: previousAssignedTo || null,
+          newValue: req.user._id,
+        },
+      ],
+    },
+  });
+
+  res.status(200).json({
+    success: true,
+    message: "Lead assigned successfully!",
+    lead,
+  });
+});
+
 export const deleteFollowUp = catchAsyncError(async (req, res, next) => {
   const { leadId, followUpId } = req.params;
 
