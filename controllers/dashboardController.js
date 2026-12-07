@@ -72,54 +72,145 @@ const getDateRanges = (startDate, endDate) => {
 // AGGREGATE LEAD PERFORMANCE
 // --------------------------------------------------
 
+// const getEmployeeStats = async (employeeIds, range) => {
+//   return Lead.aggregate([
+//     {
+//       $match: {
+//         assignedTo: {
+//           $in: employeeIds,
+//         },
+//         createdAt: {
+//           $gte: range.start,
+//           $lte: range.end,
+//         },
+//       },
+//     },
+//     {
+//       $addFields: {
+//         followUpCount: {
+//           $size: {
+//             $ifNull: ["$followUps", []],
+//           },
+//         },
+//       },
+//     },
+//     {
+//       $group: {
+//         _id: "$assignedTo",
+
+//         totalLeads: {
+//           $sum: 1,
+//         },
+
+//         totalConversions: {
+//           $sum: {
+//             $cond: [{ $eq: ["$status", "converted"] }, 1, 0],
+//           },
+//         },
+
+//         totalFollowups: {
+//           $sum: "$followUpCount",
+//         },
+
+//         totalProfit: {
+//           $sum: {
+//             $ifNull: ["$profit", 0],
+//           },
+//         },
+//       },
+//     },
+//   ]);
+// };
+
 const getEmployeeStats = async (employeeIds, range) => {
-  return Lead.aggregate([
+  const result = await Lead.aggregate([
     {
       $match: {
-        assignedTo: {
-          $in: employeeIds,
-        },
-        createdAt: {
-          $gte: range.start,
-          $lte: range.end,
-        },
+        assignedTo: { $in: employeeIds },
       },
     },
     {
-      $addFields: {
-        followUpCount: {
-          $size: {
-            $ifNull: ["$followUps", []],
+      $facet: {
+        leadStats: [
+          {
+            $match: {
+              createdAt: {
+                $gte: range.start,
+                $lte: range.end,
+              },
+            },
           },
-        },
-      },
-    },
-    {
-      $group: {
-        _id: "$assignedTo",
-
-        totalLeads: {
-          $sum: 1,
-        },
-
-        totalConversions: {
-          $sum: {
-            $cond: [{ $eq: ["$status", "converted"] }, 1, 0],
+          {
+            $group: {
+              _id: "$assignedTo",
+              totalLeads: { $sum: 1 },
+              totalFollowups: {
+                $sum: {
+                  $size: {
+                    $ifNull: ["$followUps", []],
+                  },
+                },
+              },
+            },
           },
-        },
+        ],
 
-        totalFollowups: {
-          $sum: "$followUpCount",
-        },
-
-        totalProfit: {
-          $sum: {
-            $ifNull: ["$profit", 0],
+        conversionStats: [
+          {
+            $match: {
+              status: "converted",
+              convertedAt: {
+                $gte: range.start,
+                $lte: range.end,
+              },
+            },
           },
-        },
+          {
+            $group: {
+              _id: "$assignedTo",
+              totalConversions: { $sum: 1 },
+              totalProfit: {
+                $sum: {
+                  $ifNull: ["$profit", 0],
+                },
+              },
+            },
+          },
+        ],
       },
     },
   ]);
+
+  const { leadStats, conversionStats } = result[0];
+
+  // Merge both results by employee ID
+  const statsMap = new Map();
+
+  leadStats.forEach((item) => {
+    statsMap.set(item._id.toString(), {
+      ...item,
+      totalConversions: 0,
+      totalProfit: 0,
+    });
+  });
+
+  conversionStats.forEach((item) => {
+    const id = item._id.toString();
+
+    const existing = statsMap.get(id) || {
+      _id: item._id,
+      totalLeads: 0,
+      totalFollowups: 0,
+    };
+
+    statsMap.set(id, {
+      ...existing,
+      totalConversions: item.totalConversions,
+      totalProfit: item.totalProfit,
+    });
+  });
+
+  return Array.from(statsMap.values());
 };
 
 // --------------------------------------------------
