@@ -132,11 +132,12 @@ export const updateUserProfile = catchAsyncError(async (req, res, next) => {
   }
 
   if (userToUpdate.role !== role) {
-    if (isSelf) return next(new ErrorHandler("Access denied", 403));
+    if (isSelf)
+      return next(new ErrorHandler("You cannot update your role !", 403));
   }
 
   if (isSelf && isActive === false) {
-    return next(new ErrorHandler("You cannot deactivate your account", 403));
+    return next(new ErrorHandler("You cannot deactivate your account !", 403));
   }
 
   userToUpdate.isActive = isActive;

@@ -19,11 +19,21 @@ router.get(
 router.get(
   "/dashboard/sales-overview",
   isAuthenticated,
-  authorizeRoles("super_admin", "admin"),
+  authorizeRoles("super_admin", "admin", "sales"),
   getSalesOverview,
 );
 
-router.get("/dashboard/monthly-revenue", isAuthenticated, getMonthlyRevenue);
-router.get("/dashboard/lead-funnel", isAuthenticated, getLeadFunnel);
+router.get(
+  "/dashboard/monthly-revenue",
+  isAuthenticated,
+  authorizeRoles("super_admin", "admin", "sales"),
+  getMonthlyRevenue,
+);
+router.get(
+  "/dashboard/lead-funnel",
+  isAuthenticated,
+  authorizeRoles("super_admin", "admin", "sales"),
+  getLeadFunnel,
+);
 
 export default router;

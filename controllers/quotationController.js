@@ -59,7 +59,7 @@ export const createQuotation = catchAsyncError(async (req, res) => {
 // GET QUOTATION LIST
 
 export const getQuotations = catchAsyncError(async (req, res) => {
-  const { page = 1, limit = 10, search = "" } = req.query;
+  const { page = 1, limit = 10, search = "", id } = req.query;
 
   // Pagination validation
   const pageNumber = Math.max(1, parseInt(page) || 1);
@@ -76,6 +76,10 @@ export const getQuotations = catchAsyncError(async (req, res) => {
       { "client.name": { $regex: search.trim(), $options: "i" } },
       { "client.companyName": { $regex: search.trim(), $options: "i" } },
     ];
+  }
+
+  if (id) {
+    filter.createdBy = id;
   }
 
   // Fetch data and total count simultaneously

@@ -103,7 +103,11 @@ export const getMyLeads = catchAsyncError(async (req, res, next) => {
   const normalizedEnd = new Date(end.setHours(23, 59, 59, 999));
 
   const query = {
-    assignedTo: employeeId,
+    $or: [
+      { assignedTo: employeeId },
+      { assignedTo: { $exists: false } },
+      { assignedTo: null },
+    ],
     createdAt: { $gte: normalizedStart, $lte: normalizedEnd },
   };
 
@@ -117,6 +121,7 @@ export const getMyLeads = catchAsyncError(async (req, res, next) => {
   const totalLeads = await Lead.countDocuments(query);
 
   const leads = await Lead.find(query)
+    .populate("assignedTo", "name email phone")
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limitNumber);
@@ -230,16 +235,6 @@ export const getLeadById = catchAsyncError(async (req, res, next) => {
     return next(new ErrorHandler("Lead not found", 404));
   }
 
-  const isAdmin = req.user.role === "super_admin" || req.user.role === "admin";
-
-  const isAssignedEmployee =
-    lead.assignedTo &&
-    lead.assignedTo._id.toString() === req.user._id.toString();
-
-  if (!isAdmin && !isAssignedEmployee) {
-    return next(new ErrorHandler("Access denied", 403));
-  }
-
   const quotations = await Quotation.find({ leadId: lead._id })
     .sort({ createdAt: -1 })
     .populate("createdBy", "name email");
@@ -312,6 +307,7 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
     assignedTo,
     location,
     budget,
+    phoneNumber,
   } = req.body;
 
   const id = req.params.id;
@@ -351,16 +347,6 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
     return next(new ErrorHandler("Lead Not Found!", 404));
   }
 
-  // Access control
-  const isAdmin = ["admin", "super_admin"].includes(req.user.role);
-
-  const isAssignedEmployee =
-    lead.assignedTo?.toString() === req.user._id.toString();
-
-  if (!isAdmin && !isAssignedEmployee) {
-    return next(new ErrorHandler("Access denied", 403));
-  }
-
   // Compare values
   const changes = [];
 
@@ -389,47 +375,51 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
   // Prepare update data
   const updateData = {};
 
-  if (status !== undefined) {
+  if (status && status !== lead.status) {
     updateData.status = status;
     addChange("status", lead.status, status);
   }
 
-  if (name !== undefined) {
+  if (name && name !== lead.name) {
     updateData.name = name;
     addChange("name", lead.name, name);
   }
 
-  if (email !== undefined) {
+  if (email && email !== lead.email) {
     updateData.email = email;
     addChange("email", lead.email, email);
   }
+  if (phoneNumber && phoneNumber !== lead.phoneNumber) {
+    updateData.phoneNumber = phoneNumber;
+    addChange("phoneNumber", lead.phoneNumber, phoneNumber);
+  }
 
-  if (source !== undefined) {
+  if (source && source !== lead.source) {
     updateData.source = source;
     addChange("source", lead.source, source);
   }
 
-  if (remark !== undefined) {
+  if (remark && remark !== lead.remark) {
     updateData.remark = remark;
     addChange("remark", lead.remark, remark);
   }
 
-  if (profit !== undefined) {
+  if (profit && profit !== lead.profit) {
     updateData.profit = profit;
     addChange("profit", lead.profit, profit);
   }
 
-  if (location !== undefined) {
+  if (location && location !== lead.location) {
     updateData.location = location;
     addChange("location", lead.location, location);
   }
 
-  if (budget !== undefined) {
+  if (budget && budget !== lead.budget) {
     updateData.budget = budget;
     addChange("budget", lead.budget, budget);
   }
 
-  if (convertedAt !== undefined) {
+  if (convertedAt && convertedAt !== lead.assignedTo) {
     updateData.convertedAt = convertedAt;
 
     const oldDate = lead.convertedAt
@@ -456,11 +446,7 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
   // Validate reassignment
   let assignedEmployee = null;
 
-  if (assignedTo !== undefined) {
-    if (!isAdmin) {
-      return next(new ErrorHandler("Only admins can reassign leads", 403));
-    }
-
+  if (assignedTo && assignedTo !== lead.assignedTo) {
     if (!mongoose.Types.ObjectId.isValid(assignedTo)) {
       return next(new ErrorHandler("Invalid Assigned Employee ID", 400));
     }

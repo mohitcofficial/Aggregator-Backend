@@ -10,6 +10,7 @@ import {
   getStateInfoFromSlug,
   getTrendingCities,
   getTrendingStates,
+  salesLogin,
   sendMail,
   sendMail2,
   sendOnboardingEmail,
@@ -28,6 +29,7 @@ const router = express.Router();
 
 router.route("/send-email").post(sendMail);
 router.route("/send-email2").post(sendMail2);
+router.route("/login/sales").post(salesLogin);
 router.route("/send-test-email").post(sendTestMail);
 router.route("/send-onboarding-email").post(sendOnboardingEmail);
 router.route("/state/:stateSlug").get(getStateInfoFromSlug);

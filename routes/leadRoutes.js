@@ -64,28 +64,28 @@ router
   .route("/lead/:leadId/followup/:followUpId")
   .delete(
     isAuthenticated,
-    authorizeRoles("super_admin", "admin"),
+    authorizeRoles("super_admin", "admin", "sales"),
     deleteFollowUp,
   );
 
 router.post(
   "/lead/:id/followup",
   isAuthenticated,
-  authorizeRoles("super_admin", "admin"),
+  authorizeRoles("super_admin", "admin", "sales"),
   createLeadFollowUp,
 );
 
 router.put(
   "/lead/:id/followup/:followUpId",
   isAuthenticated,
-  authorizeRoles("super_admin", "admin"),
+  authorizeRoles("super_admin", "admin", "sales"),
   updateLeadFollowUp,
 );
 
 router.delete(
   "/lead/:id/followup/:followUpId",
   isAuthenticated,
-  authorizeRoles("super_admin", "admin"),
+  authorizeRoles("super_admin", "admin", "sales"),
   deleteLeadFollowUp,
 );
 
