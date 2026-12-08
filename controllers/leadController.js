@@ -99,8 +99,22 @@ export const getMyLeads = catchAsyncError(async (req, res, next) => {
 
   const employeeId = req.user._id;
 
-  const normalizedStart = new Date(start.setHours(0, 0, 0, 0));
-  const normalizedEnd = new Date(end.setHours(23, 59, 59, 999));
+  // const normalizedStart = new Date(start.setHours(0, 0, 0, 0));
+  // const normalizedEnd = new Date(end.setHours(23, 59, 59, 999));
+
+  const IST_OFFSET = 330;
+
+  const [startYear, startMonth, startDay] = startDate.split("-").map(Number);
+  const [endYear, endMonth, endDay] = endDate.split("-").map(Number);
+
+  const normalizedStart = new Date(
+    Date.UTC(startYear, startMonth - 1, startDay) - IST_OFFSET * 60 * 1000,
+  );
+
+  const normalizedEnd = new Date(
+    Date.UTC(endYear, endMonth - 1, endDay, 23, 59, 59, 999) -
+      IST_OFFSET * 60 * 1000,
+  );
 
   const query = {
     $or: [
