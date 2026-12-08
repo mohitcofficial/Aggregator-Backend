@@ -116,6 +116,8 @@ export const getMyLeads = catchAsyncError(async (req, res, next) => {
       IST_OFFSET * 60 * 1000,
   );
 
+  console.log(normalizedStart);
+  console.log(normalizedEnd);
   const query = {
     $or: [
       { assignedTo: employeeId },
@@ -179,8 +181,25 @@ export const getAllLeads = catchAsyncError(async (req, res, next) => {
       new ErrorHandler("Start date cannot be greater than end date", 400),
     );
 
-  const normalizedStart = new Date(start.setHours(0, 0, 0, 0));
-  const normalizedEnd = new Date(end.setHours(23, 59, 59, 999));
+  // const normalizedStart = new Date(start.setHours(0, 0, 0, 0));
+  // const normalizedEnd = new Date(end.setHours(23, 59, 59, 999));
+
+  const IST_OFFSET = 330;
+
+  const [startYear, startMonth, startDay] = startDate.split("-").map(Number);
+  const [endYear, endMonth, endDay] = endDate.split("-").map(Number);
+
+  const normalizedStart = new Date(
+    Date.UTC(startYear, startMonth - 1, startDay) - IST_OFFSET * 60 * 1000,
+  );
+
+  const normalizedEnd = new Date(
+    Date.UTC(endYear, endMonth - 1, endDay, 23, 59, 59, 999) -
+      IST_OFFSET * 60 * 1000,
+  );
+
+  console.log(normalizedStart);
+  console.log(normalizedEnd);
 
   const query = {
     createdAt: { $gte: normalizedStart, $lte: normalizedEnd },

@@ -5,70 +5,6 @@ import { catchAsyncError } from "../middleware/catchAsyncError.js";
 import ErrorHandler from "../utils/ErrorHandler.js";
 
 // --------------------------------------------------
-// DATE HELPERS
-// --------------------------------------------------
-
-const parseDate = (date, endOfDay = false) => {
-  if (!date) return null;
-
-  let parsed;
-
-  // Handle YYYY-MM-DD as local dates
-  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    const [year, month, day] = date.split("-").map(Number);
-
-    parsed = new Date(year, month - 1, day);
-
-    // Reject invalid dates like 2026-02-30
-    if (
-      parsed.getFullYear() !== year ||
-      parsed.getMonth() !== month - 1 ||
-      parsed.getDate() !== day
-    ) {
-      return null;
-    }
-  } else {
-    // Handle ISO strings and other standard date strings
-    parsed = new Date(date);
-
-    if (isNaN(parsed.getTime())) return null;
-  }
-
-  if (endOfDay) {
-    parsed.setHours(23, 59, 59, 999);
-  } else {
-    parsed.setHours(0, 0, 0, 0);
-  }
-
-  return parsed;
-};
-
-const getDateRanges = (startDate, endDate) => {
-  const start = parseDate(startDate);
-  const end = parseDate(endDate, true);
-
-  if (!start || !end || start > end) return null;
-
-  // Same dates in previous month
-  const previousStart = new Date(start);
-  previousStart.setMonth(previousStart.getMonth() - 1);
-
-  const previousEnd = new Date(end);
-  previousEnd.setMonth(previousEnd.getMonth() - 1);
-
-  return {
-    current: {
-      start,
-      end,
-    },
-    previous: {
-      start: previousStart,
-      end: previousEnd,
-    },
-  };
-};
-
-// --------------------------------------------------
 // AGGREGATE LEAD PERFORMANCE
 // --------------------------------------------------
 
@@ -124,13 +60,16 @@ const getDateRanges = (startDate, endDate) => {
 
 const getEmployeeStats = async (employeeIds, range) => {
   const result = await Lead.aggregate([
+    // Match employees first
     {
       $match: {
         assignedTo: { $in: employeeIds },
       },
     },
+
     {
       $facet: {
+        // Leads created during selected date range
         leadStats: [
           {
             $match: {
@@ -143,7 +82,9 @@ const getEmployeeStats = async (employeeIds, range) => {
           {
             $group: {
               _id: "$assignedTo",
+
               totalLeads: { $sum: 1 },
+
               totalFollowups: {
                 $sum: {
                   $size: {
@@ -155,6 +96,8 @@ const getEmployeeStats = async (employeeIds, range) => {
           },
         ],
 
+        // Leads converted during selected date range
+        // Independent of lead creation date
         conversionStats: [
           {
             $match: {
@@ -168,7 +111,9 @@ const getEmployeeStats = async (employeeIds, range) => {
           {
             $group: {
               _id: "$assignedTo",
+
               totalConversions: { $sum: 1 },
+
               totalProfit: {
                 $sum: {
                   $ifNull: ["$profit", 0],
@@ -181,14 +126,19 @@ const getEmployeeStats = async (employeeIds, range) => {
     },
   ]);
 
-  const { leadStats, conversionStats } = result[0];
+  const { leadStats, conversionStats } = result[0] || {
+    leadStats: [],
+    conversionStats: [],
+  };
 
-  // Merge both results by employee ID
+  // Merge lead and conversion statistics
   const statsMap = new Map();
 
   leadStats.forEach((item) => {
     statsMap.set(item._id.toString(), {
-      ...item,
+      _id: item._id,
+      totalLeads: item.totalLeads,
+      totalFollowups: item.totalFollowups,
       totalConversions: 0,
       totalProfit: 0,
     });
@@ -201,6 +151,8 @@ const getEmployeeStats = async (employeeIds, range) => {
       _id: item._id,
       totalLeads: 0,
       totalFollowups: 0,
+      totalConversions: 0,
+      totalProfit: 0,
     };
 
     statsMap.set(id, {
@@ -275,11 +227,84 @@ const calculateTotals = (stats) => {
 // DASHBOARD CONTROLLER
 // --------------------------------------------------
 
+const IST_OFFSET = 330 * 60 * 1000;
+
+// Parse YYYY-MM-DD without JavaScript timezone ambiguity
+const parseDateOnly = (dateString) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString || "")) {
+    return null;
+  }
+
+  const [year, month, day] = dateString.split("-").map(Number);
+
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return { year, month, day };
+};
+
+// Convert IST calendar dates into UTC boundaries
+const getISTDateRange = (start, end) => {
+  const startUTC = Date.UTC(start.year, start.month - 1, start.day);
+
+  const endUTC = Date.UTC(end.year, end.month - 1, end.day + 1);
+
+  return {
+    start: new Date(startUTC - IST_OFFSET),
+    end: new Date(endUTC - IST_OFFSET - 1),
+  };
+};
+
+// Shift a date by months while handling month-end dates
+const shiftDateByMonths = (date, months) => {
+  const targetMonth = date.month - 1 + months;
+
+  const year = date.year + Math.floor(targetMonth / 12);
+  const month = ((targetMonth % 12) + 12) % 12;
+
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+
+  return {
+    year,
+    month: month + 1,
+    day: Math.min(date.day, lastDay),
+  };
+};
+
+// Generate current and previous comparison ranges
+export const getDateRanges = (startDate, endDate) => {
+  const start = parseDateOnly(startDate);
+  const end = parseDateOnly(endDate);
+
+  if (!start || !end) return null;
+
+  const startValue = Date.UTC(start.year, start.month - 1, start.day);
+
+  const endValue = Date.UTC(end.year, end.month - 1, end.day);
+
+  if (startValue > endValue) return null;
+
+  const previousStart = shiftDateByMonths(start, -1);
+  const previousEnd = shiftDateByMonths(end, -1);
+
+  return {
+    current: getISTDateRange(start, end),
+    previous: getISTDateRange(previousStart, previousEnd),
+  };
+};
+
 export const getSalesDashboardData = catchAsyncError(async (req, res) => {
   try {
     const { startDate, endDate, employeeId = "all" } = req.query;
 
-    // 1. Validate dates
+    // 1. Validate dates and generate IST date ranges
     const ranges = getDateRanges(startDate, endDate);
 
     if (!ranges) {
@@ -290,33 +315,41 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       });
     }
 
-    // 2. Get employees
+    // 2. Validate employee ID
+    if (
+      req.user.role !== "sales" &&
+      employeeId !== "all" &&
+      !mongoose.Types.ObjectId.isValid(employeeId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid employee ID.",
+      });
+    }
+
+    // 3. Determine effective employee ID
+    // Sales employees can only access their own data
+    const selectedEmployeeId =
+      req.user.role === "sales"
+        ? req.user._id
+        : employeeId !== "all"
+          ? new mongoose.Types.ObjectId(employeeId)
+          : null;
+
+    // 4. Get employees
     const userFilter = {
       isActive: true,
     };
 
-    if (req.user.role === "sales") {
-      userFilter._id = req.user._id;
-    } else if (employeeId !== "all") {
-      if (!mongoose.Types.ObjectId.isValid(employeeId)) {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid employee ID.",
-        });
-      }
-
-      userFilter._id = new mongoose.Types.ObjectId(employeeId);
+    if (selectedEmployeeId) {
+      userFilter._id = selectedEmployeeId;
     }
 
     const employees = await User.find(userFilter)
       .select("name email profileImage role target")
       .lean();
 
-    if (
-      employeeId !== "all" &&
-      req.user.role !== "sales" &&
-      !employees.length
-    ) {
+    if (selectedEmployeeId && !employees.length) {
       return res.status(404).json({
         success: false,
         message: "Employee not found.",
@@ -325,7 +358,7 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
 
     const employeeIds = employees.map((employee) => employee._id);
 
-    // 3. Fetch overall lead counts
+    // 5. Current period lead filter
     const leadFilter = {
       createdAt: {
         $gte: ranges.current.start,
@@ -333,6 +366,7 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       },
     };
 
+    // 6. Previous period lead filter
     const previousLeadFilter = {
       createdAt: {
         $gte: ranges.previous.start,
@@ -340,12 +374,14 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       },
     };
 
-    // Apply employee filter only when a specific employee is selected
-    if (employeeId !== "all") {
-      leadFilter.assignedTo = employeeIds[0];
-      previousLeadFilter.assignedTo = employeeIds[0];
+    // Apply employee filter only when a specific
+    // employee is selected or the logged-in user is sales
+    if (selectedEmployeeId) {
+      leadFilter.assignedTo = selectedEmployeeId;
+      previousLeadFilter.assignedTo = selectedEmployeeId;
     }
 
+    // 7. Fetch overall lead counts and employee statistics
     const [currentTotalLeads, previousTotalLeads, currentStats, previousStats] =
       await Promise.all([
         Lead.countDocuments(leadFilter),
@@ -359,16 +395,16 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
           : [],
       ]);
 
-    // 4. Create employee performance maps
+    // 8. Create employee performance maps
     const currentMap = new Map(
       currentStats.map((item) => [item._id.toString(), item]),
     );
 
-    // 5. Calculate employee-based totals
+    // 9. Calculate employee-based totals
     const currentTotals = calculateTotals(currentStats);
     const previousTotals = calculateTotals(previousStats);
 
-    // 6. Calculate overall KPI values
+    // 10. Calculate KPI values
     const getKpiValues = (totals, totalLeads) => {
       const conversionRate = totalLeads
         ? (totals.totalConversions / totalLeads) * 100
@@ -399,18 +435,19 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
 
     const previousKpis = getKpiValues(previousTotals, previousTotalLeads);
 
-    // 7. Create KPI comparisons
+    // 11. Create KPI comparisons
     const kpis = {};
 
     Object.keys(currentKpis).forEach((key) => {
       kpis[key] = createComparison(currentKpis[key], previousKpis[key]);
     });
 
+    // Conversion rate percentage point difference
     kpis.conversionRate.percentagePointDifference = Number(
       (currentKpis.conversionRate - previousKpis.conversionRate).toFixed(2),
     );
 
-    // 8. Employee performance
+    // 12. Employee performance
     const employeePerformance = employees.map((employee) => {
       const id = employee._id.toString();
 
@@ -451,10 +488,10 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       };
     });
 
-    // 9. Sort by profit
+    // 13. Sort employees by profit (highest first)
     employeePerformance.sort((a, b) => b.profit - a.profit);
 
-    // 10. Response
+    // 14. Response
     return res.status(200).json({
       success: true,
 
@@ -462,7 +499,9 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
         filters: {
           startDate,
           endDate,
-          employeeId,
+          employeeId: selectedEmployeeId
+            ? selectedEmployeeId.toString()
+            : "all",
 
           previousStartDate: ranges.previous.start,
           previousEndDate: ranges.previous.end,
