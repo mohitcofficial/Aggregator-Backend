@@ -92,6 +92,7 @@ const renderItems = (items = []) =>
 export const generateQuotationHTML = (
   quotation,
   email = "sales@virtualxcel.in",
+  summary = true,
 ) => {
   const customer = getCustomer(quotation.leadId || {});
 
@@ -1222,38 +1223,38 @@ export const generateQuotationHTML = (
 
     <!-- PRICE SUMMARY -->
 
-    <section class="summary-wrap">
+    ${
+      summary
+        ? `<section class="summary-wrap">
+          <div class="summary">
+            <div class="summary-row">
+              <span>Subtotal</span>
+              <strong>${money(quotation.subtotal)}</strong>
+            </div>
 
-      <div class="summary">
+            <div class="summary-row">
+              <span>Discount</span>
+              <strong>${money(quotation.discountTotal)}</strong>
+            </div>
 
-        <div class="summary-row">
-          <span>Subtotal</span>
-          <strong>${money(quotation.subtotal)}</strong>
-        </div>
+            <div class="summary-row">
+              <span>Taxable Amount</span>
+              <strong>${money(quotation.taxableAmount)}</strong>
+            </div>
 
-        <div class="summary-row">
-          <span>Discount</span>
-          <strong>${money(quotation.discountTotal)}</strong>
-        </div>
+            <div class="summary-row">
+              <span>${taxLabel}</span>
+              <strong>${money(quotation.taxTotal)}</strong>
+            </div>
 
-        <div class="summary-row">
-          <span>Taxable Amount</span>
-          <strong>${money(quotation.taxableAmount)}</strong>
-        </div>
-
-        <div class="summary-row">
-          <span>${taxLabel}</span>
-          <strong>${money(quotation.taxTotal)}</strong>
-        </div>
-
-        <div class="grand-total">
-          <span>Grand Total</span>
-          <strong>${money(quotation.grandTotal)}</strong>
-        </div>
-
-      </div>
-
-    </section>
+            <div class="grand-total">
+              <span>Grand Total</span>
+              <strong>${money(quotation.grandTotal)}</strong>
+            </div>
+          </div>
+        </section>`
+        : ""
+    }
 
     <!-- VIRTUAL OFFICE BENEFITS -->
 

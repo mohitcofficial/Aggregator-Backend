@@ -6,6 +6,7 @@ import {
 import Quotation from "../models/Quotation.js";
 import { catchAsyncError } from "../middleware/catchAsyncError.js";
 import { generateQuotationHTML } from "../templates/quotation.js";
+import ErrorHandler from "../utils/ErrorHandler.js";
 
 const getNextQuotationNumber = async () => {
   const year = new Date().getFullYear();
@@ -253,8 +254,18 @@ const getQuotationForDocument = async (id) => {
 // Preview quotation in browser
 export const previewQuotation = catchAsyncError(async (req, res, next) => {
   const quotation = await getQuotationForDocument(req.params.id);
+  var summary = req.query.summary;
 
-  const html = generateQuotationHTML(quotation, req.user?.email);
+  if (summary === undefined) {
+    summary = true;
+  } else {
+    summary = String(summary).toLowerCase() === "true";
+  }
+
+  if (!quotation)
+    return next(new ErrorHandler("No Quotation Found with this ID", 404));
+
+  const html = generateQuotationHTML(quotation, req.user?.email, summary);
 
   res.set({
     "Content-Type": "text/html; charset=utf-8",
