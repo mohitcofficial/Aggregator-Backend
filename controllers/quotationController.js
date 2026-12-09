@@ -18,7 +18,15 @@ const getNextQuotationNumber = async () => {
 // CREATE QUOTATION
 export const createQuotation = catchAsyncError(async (req, res) => {
   try {
-    const { leadId, items, taxMode, notes, terms, validUntil } = req.body;
+    const {
+      leadId,
+      items,
+      taxMode,
+      notes,
+      terms,
+      validUntil,
+      summaryVisibility,
+    } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({
@@ -43,6 +51,7 @@ export const createQuotation = catchAsyncError(async (req, res) => {
       notes,
       terms,
       validUntil,
+      summaryVisibility,
       createdBy: req.user?._id,
       updatedBy: req.user?._id,
     });
@@ -52,7 +61,7 @@ export const createQuotation = catchAsyncError(async (req, res) => {
       quotation,
     });
   } catch (error) {
-    console.error("createQuotation:", error);
+    // console.error("createQuotation:", error);
     return res.status(500).json({ message: "Unable to create quotation" });
   }
 });
@@ -158,7 +167,8 @@ export const updateQuotation = catchAsyncError(async (req, res) => {
       });
     }
 
-    const { items, taxMode, notes, terms, validUntil } = req.body;
+    const { items, taxMode, notes, terms, validUntil, summaryVisibility } =
+      req.body;
 
     const totals = calculateQuotation(items, taxMode);
 
@@ -173,6 +183,7 @@ export const updateQuotation = catchAsyncError(async (req, res) => {
       notes,
       terms,
       validUntil,
+      summaryVisibility,
       updatedBy: req.user?._id,
     });
 
@@ -265,7 +276,7 @@ export const previewQuotation = catchAsyncError(async (req, res, next) => {
   if (!quotation)
     return next(new ErrorHandler("No Quotation Found with this ID", 404));
 
-  const html = generateQuotationHTML(quotation, req.user?.email, summary);
+  const html = generateQuotationHTML(quotation, req.user?.email);
 
   res.set({
     "Content-Type": "text/html; charset=utf-8",

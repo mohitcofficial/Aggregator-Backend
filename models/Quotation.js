@@ -96,6 +96,7 @@ const quotationSchema = new mongoose.Schema(
     taxableAmount: { type: Number, default: 0 },
     taxTotal: { type: Number, default: 0 },
     grandTotal: { type: Number, default: 0 },
+    summaryVisibility: { type: Boolean, default: true },
 
     taxMode: {
       type: String,
