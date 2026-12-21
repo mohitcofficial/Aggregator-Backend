@@ -20,6 +20,7 @@ export const createLead = catchAsyncError(async (req, res, next) => {
     assignedTo,
     profit,
     remark,
+    leadType = "new",
   } = req.body;
   if (!phoneNumber)
     return next(new ErrorHandler("Phone Number is mandatory !", 400));
@@ -52,6 +53,7 @@ export const createLead = catchAsyncError(async (req, res, next) => {
   if (status) leadData.status = status;
   if (profit !== undefined) leadData.profit = profit;
   if (remark) leadData.remark = remark;
+  if (leadType) leadData.leadType = leadType;
 
   const lead = await Lead.create(leadData);
 
@@ -341,6 +343,7 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
     location,
     budget,
     phoneNumber,
+    leadType,
   } = req.body;
 
   const id = req.params.id;
@@ -450,6 +453,10 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
   if (budget && budget !== lead.budget) {
     updateData.budget = budget;
     addChange("budget", lead.budget, budget);
+  }
+  if (leadType && leadType !== lead.leadType) {
+    updateData.leadType = leadType;
+    addChange("leadType", lead.leadType, leadType);
   }
 
   if (convertedAt && convertedAt !== lead.assignedTo) {
