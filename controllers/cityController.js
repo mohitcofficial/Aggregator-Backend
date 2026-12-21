@@ -160,9 +160,9 @@ export const getCityInfo = catchAsyncError(async (req, res, next) => {
   const id = req.params.id;
 
   if (!id) return next(new ErrorHandler("Please provide City id", 400));
-  console.log("city id: ", id);
+
   const city = await City.findById(id).populate("stateId", "name");
-  console.log("city: ", city);
+
   if (!city) return next(new ErrorHandler("No City found with this id", 401));
 
   res.status(200).json({

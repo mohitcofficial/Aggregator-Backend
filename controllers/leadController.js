@@ -117,9 +117,6 @@ export const getMyLeads = catchAsyncError(async (req, res, next) => {
     Date.UTC(endYear, endMonth - 1, endDay, 23, 59, 59, 999) -
       IST_OFFSET * 60 * 1000,
   );
-
-  console.log(normalizedStart);
-  console.log(normalizedEnd);
   const query = {
     $or: [
       { assignedTo: employeeId },
@@ -199,9 +196,6 @@ export const getAllLeads = catchAsyncError(async (req, res, next) => {
     Date.UTC(endYear, endMonth - 1, endDay, 23, 59, 59, 999) -
       IST_OFFSET * 60 * 1000,
   );
-
-  console.log(normalizedStart);
-  console.log(normalizedEnd);
 
   const query = {
     createdAt: { $gte: normalizedStart, $lte: normalizedEnd },
