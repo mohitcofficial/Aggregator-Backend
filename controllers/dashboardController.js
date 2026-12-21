@@ -60,7 +60,6 @@ import ErrorHandler from "../utils/ErrorHandler.js";
 
 const getEmployeeStats = async (employeeIds, range) => {
   const result = await Lead.aggregate([
-    // Match employees first
     {
       $match: {
         assignedTo: { $in: employeeIds },
@@ -69,10 +68,11 @@ const getEmployeeStats = async (employeeIds, range) => {
 
     {
       $facet: {
-        // Leads created during selected date range
+        // New business leads only
         leadStats: [
           {
             $match: {
+              leadType: { $ne: "renewal" },
               createdAt: {
                 $gte: range.start,
                 $lte: range.end,
@@ -96,9 +96,28 @@ const getEmployeeStats = async (employeeIds, range) => {
           },
         ],
 
-        // Leads converted during selected date range
-        // Independent of lead creation date
+        // New business conversions only
         conversionStats: [
+          {
+            $match: {
+              // leadType: { $ne: "renewal" },
+              status: "converted",
+              convertedAt: {
+                $gte: range.start,
+                $lte: range.end,
+              },
+            },
+          },
+          {
+            $group: {
+              _id: "$assignedTo",
+              totalConversions: { $sum: 1 },
+            },
+          },
+        ],
+
+        // Total profit and renewal profit
+        profitStats: [
           {
             $match: {
               status: "converted",
@@ -112,13 +131,41 @@ const getEmployeeStats = async (employeeIds, range) => {
             $group: {
               _id: "$assignedTo",
 
-              totalConversions: { $sum: 1 },
-
+              // New business + renewal profit
               totalProfit: {
                 $sum: {
                   $ifNull: ["$profit", 0],
                 },
               },
+
+              // Renewal profit only
+              renewalProfit: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$leadType", "renewal"] },
+                    { $ifNull: ["$profit", 0] },
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        ],
+        // 4. Renewal statistics
+        renewalStats: [
+          {
+            $match: {
+              leadType: "renewal",
+              createdAt: {
+                $gte: range.start,
+                $lte: range.end,
+              },
+            },
+          },
+          {
+            $group: {
+              _id: "$assignedTo",
+              totalRenewals: { $sum: 1 },
             },
           },
         ],
@@ -126,14 +173,16 @@ const getEmployeeStats = async (employeeIds, range) => {
     },
   ]);
 
-  const { leadStats, conversionStats } = result[0] || {
-    leadStats: [],
-    conversionStats: [],
-  };
+  const {
+    leadStats = [],
+    conversionStats = [],
+    profitStats = [],
+    renewalStats = [],
+  } = result[0] || {};
 
-  // Merge lead and conversion statistics
   const statsMap = new Map();
 
+  // Lead statistics
   leadStats.forEach((item) => {
     statsMap.set(item._id.toString(), {
       _id: item._id,
@@ -141,9 +190,12 @@ const getEmployeeStats = async (employeeIds, range) => {
       totalFollowups: item.totalFollowups,
       totalConversions: 0,
       totalProfit: 0,
+      renewalProfit: 0,
+      totalRenewals: 0,
     });
   });
 
+  // Conversion statistics
   conversionStats.forEach((item) => {
     const id = item._id.toString();
 
@@ -153,12 +205,52 @@ const getEmployeeStats = async (employeeIds, range) => {
       totalFollowups: 0,
       totalConversions: 0,
       totalProfit: 0,
+      renewalProfit: 0,
     };
 
     statsMap.set(id, {
       ...existing,
       totalConversions: item.totalConversions,
+    });
+  });
+
+  // Profit statistics
+  profitStats.forEach((item) => {
+    const id = item._id.toString();
+
+    const existing = statsMap.get(id) || {
+      _id: item._id,
+      totalLeads: 0,
+      totalFollowups: 0,
+      totalConversions: 0,
+      totalProfit: 0,
+      renewalProfit: 0,
+    };
+
+    statsMap.set(id, {
+      ...existing,
       totalProfit: item.totalProfit,
+      renewalProfit: item.renewalProfit,
+    });
+  });
+
+  // Renewal counts
+  renewalStats.forEach((item) => {
+    const id = item._id.toString();
+
+    const existing = statsMap.get(id) || {
+      _id: item._id,
+      totalLeads: 0,
+      totalFollowups: 0,
+      totalConversions: 0,
+      totalProfit: 0,
+      renewalProfit: 0,
+      totalRenewals: 0,
+    };
+
+    statsMap.set(id, {
+      ...existing,
+      totalRenewals: item.totalRenewals,
     });
   });
 
@@ -206,19 +298,23 @@ const createComparison = (current, previous) => {
 
 const calculateTotals = (stats) => {
   return stats.reduce(
-    (acc, item) => {
-      acc.totalLeads += item.totalLeads || 0;
-      acc.totalConversions += item.totalConversions || 0;
-      acc.totalFollowups += item.totalFollowups || 0;
-      acc.totalProfit += item.totalProfit || 0;
+    (acc, item) => ({
+      totalLeads: acc.totalLeads + (item.totalLeads || 0),
+      totalConversions: acc.totalConversions + (item.totalConversions || 0),
+      totalFollowups: acc.totalFollowups + (item.totalFollowups || 0),
 
-      return acc;
-    },
+      totalProfit: acc.totalProfit + (item.totalProfit || 0),
+      renewalProfit: acc.renewalProfit + (item.renewalProfit || 0),
+
+      totalRenewals: acc.totalRenewals + (item.totalRenewals || 0),
+    }),
     {
       totalLeads: 0,
       totalConversions: 0,
       totalFollowups: 0,
       totalProfit: 0,
+      renewalProfit: 0,
+      totalRenewals: 0,
     },
   );
 };
@@ -328,7 +424,6 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
     }
 
     // 3. Determine effective employee ID
-    // Sales employees can only access their own data
     const selectedEmployeeId =
       req.user.role === "sales"
         ? req.user._id
@@ -358,53 +453,62 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
 
     const employeeIds = employees.map((employee) => employee._id);
 
-    // 5. Current period lead filter
+    // 5. Common filter: Exclude renewal leads
+    // $ne also includes older records where leadType is missing.
+    const newBusinessFilter = {
+      leadType: { $ne: "renewal" },
+    };
+
+    // 6. Current period lead filter
     const leadFilter = {
+      ...newBusinessFilter,
       createdAt: {
         $gte: ranges.current.start,
         $lte: ranges.current.end,
       },
     };
 
-    // 6. Previous period lead filter
+    // 7. Previous period lead filter
     const previousLeadFilter = {
+      ...newBusinessFilter,
       createdAt: {
         $gte: ranges.previous.start,
         $lte: ranges.previous.end,
       },
     };
 
-    // Apply employee filter only when a specific
-    // employee is selected or the logged-in user is sales
+    // 8. Apply employee filter
     if (selectedEmployeeId) {
       leadFilter.assignedTo = selectedEmployeeId;
       previousLeadFilter.assignedTo = selectedEmployeeId;
     }
 
-    // 7. Fetch overall lead counts and employee statistics
+    // 9. Fetch lead counts and employee statistics
     const [currentTotalLeads, previousTotalLeads, currentStats, previousStats] =
       await Promise.all([
         Lead.countDocuments(leadFilter),
 
         Lead.countDocuments(previousLeadFilter),
 
-        employeeIds.length ? getEmployeeStats(employeeIds, ranges.current) : [],
+        employeeIds.length
+          ? getEmployeeStats(employeeIds, ranges.current, newBusinessFilter)
+          : [],
 
         employeeIds.length
-          ? getEmployeeStats(employeeIds, ranges.previous)
+          ? getEmployeeStats(employeeIds, ranges.previous, newBusinessFilter)
           : [],
       ]);
 
-    // 8. Create employee performance maps
+    // 10. Create employee performance maps
     const currentMap = new Map(
       currentStats.map((item) => [item._id.toString(), item]),
     );
 
-    // 9. Calculate employee-based totals
+    // 11. Calculate employee-based totals
     const currentTotals = calculateTotals(currentStats);
     const previousTotals = calculateTotals(previousStats);
 
-    // 10. Calculate KPI values
+    // 12. Calculate KPI values
     const getKpiValues = (totals, totalLeads) => {
       const conversionRate = totalLeads
         ? (totals.totalConversions / totalLeads) * 100
@@ -427,6 +531,8 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
         conversionRate,
         avgFollowups,
         totalProfit: totals.totalProfit,
+        renewalProfit: totals.renewalProfit,
+        totalRenewals: totals.totalRenewals,
         targetAchievement,
       };
     };
@@ -435,7 +541,7 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
 
     const previousKpis = getKpiValues(previousTotals, previousTotalLeads);
 
-    // 11. Create KPI comparisons
+    // 13. Create KPI comparisons
     const kpis = {};
 
     Object.keys(currentKpis).forEach((key) => {
@@ -447,7 +553,7 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       (currentKpis.conversionRate - previousKpis.conversionRate).toFixed(2),
     );
 
-    // 12. Employee performance
+    // 14. Employee performance
     const employeePerformance = employees.map((employee) => {
       const id = employee._id.toString();
 
@@ -457,6 +563,8 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
       const totalConversions = stats.totalConversions || 0;
       const totalFollowups = stats.totalFollowups || 0;
       const totalProfit = stats.totalProfit || 0;
+      const renewalProfit = stats.renewalProfit || 0;
+      const totalRenewals = stats.totalRenewals || 0;
 
       const target = Number(employee.target) || 0;
 
@@ -482,16 +590,18 @@ export const getSalesDashboardData = catchAsyncError(async (req, res) => {
         conversionRate: Number(conversionRate.toFixed(2)),
 
         profit: totalProfit,
+        renewals: totalRenewals,
+        renewalProfit,
         target,
 
         targetAchievement: Number(targetAchievement.toFixed(2)),
       };
     });
 
-    // 13. Sort employees by profit (highest first)
+    // 15. Sort employees by profit
     employeePerformance.sort((a, b) => b.profit - a.profit);
 
-    // 14. Response
+    // 16. Response
     return res.status(200).json({
       success: true,
 
@@ -567,6 +677,7 @@ const getWeeklyData = async ({
   endDate,
   employeeId,
   calculateProfit = false,
+  excludeRenewals = false,
 }) => {
   const match = {
     [dateField]: {
@@ -576,9 +687,14 @@ const getWeeklyData = async ({
   };
 
   // Employee filter
-  // If employeeId is null, fetch overall company data
   if (employeeId) {
     match.assignedTo = employeeId;
+  }
+
+  // Exclude renewal leads when required
+  // Also includes old records where leadType is missing
+  if (excludeRenewals) {
+    match.leadType = { $ne: "renewal" };
   }
 
   // Profit only from converted leads
@@ -712,24 +828,23 @@ const formatWeeklyComparison = ({
 };
 
 // Main Sales Overview Controller
+
 export const getSalesOverview = catchAsyncError(async (req, res, next) => {
   var { assignedTo } = req.query;
 
   if (assignedTo === "all") assignedTo = null;
 
-  // Validate employee ID if provided
+  // Validate employee ID
   if (assignedTo && !mongoose.Types.ObjectId.isValid(assignedTo)) {
     return next(new ErrorHandler("Invalid employee ID", 400));
   }
 
-  // Null means overall company data
   const employeeId = assignedTo
     ? new mongoose.Types.ObjectId(assignedTo)
     : null;
 
   const dates = getMonthBoundaries();
 
-  // Run all six aggregations concurrently
   const [
     currentLeads,
     previousLeads,
@@ -738,39 +853,43 @@ export const getSalesOverview = catchAsyncError(async (req, res, next) => {
     currentProfit,
     previousProfit,
   ] = await Promise.all([
-    // Current month leads
+    // Current month leads (exclude renewals)
     getWeeklyData({
       dateField: "createdAt",
       startDate: dates.currentStart,
       endDate: dates.currentEnd,
       employeeId,
+      excludeRenewals: true,
     }),
 
-    // Previous month leads
+    // Previous month leads (exclude renewals)
     getWeeklyData({
       dateField: "createdAt",
       startDate: dates.previousStart,
       endDate: dates.previousEnd,
       employeeId,
+      excludeRenewals: true,
     }),
 
-    // Current month conversions
+    // Current month conversions (exclude renewals)
     getWeeklyData({
       dateField: "convertedAt",
       startDate: dates.currentStart,
       endDate: dates.currentEnd,
       employeeId,
+      excludeRenewals: true,
     }),
 
-    // Previous month conversions
+    // Previous month conversions (exclude renewals)
     getWeeklyData({
       dateField: "convertedAt",
       startDate: dates.previousStart,
       endDate: dates.previousEnd,
       employeeId,
+      excludeRenewals: true,
     }),
 
-    // Current month profit
+    // Current month profit (include renewals)
     getWeeklyData({
       dateField: "convertedAt",
       startDate: dates.currentStart,
@@ -779,7 +898,7 @@ export const getSalesOverview = catchAsyncError(async (req, res, next) => {
       calculateProfit: true,
     }),
 
-    // Previous month profit
+    // Previous month profit (include renewals)
     getWeeklyData({
       dateField: "convertedAt",
       startDate: dates.previousStart,
@@ -799,11 +918,6 @@ export const getSalesOverview = catchAsyncError(async (req, res, next) => {
     previousProfit,
     dates,
   });
-
-  //   console.log(currentLeads);
-  //   console.log(previousLeads);
-  //   console.log(currentConversions);
-  //   console.log(previousConversions);
 
   // Calculate current and previous totals
   const getTotal = (metric, period) =>
@@ -826,13 +940,12 @@ export const getSalesOverview = catchAsyncError(async (req, res, next) => {
     },
   };
 
-  res.status(200).json({
+  return res.status(200).json({
     success: true,
     message: "Sales overview fetched successfully",
 
     data: {
       scope: employeeId ? "employee" : "overall",
-
       employeeId: employeeId || null,
 
       period: {
@@ -841,7 +954,6 @@ export const getSalesOverview = catchAsyncError(async (req, res, next) => {
       },
 
       summary,
-
       weeks,
     },
   });

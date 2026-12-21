@@ -55,6 +55,13 @@ const leadSchema = new mongoose.Schema(
       ],
     },
 
+    leadType: {
+      type: String,
+      enum: ["new", "renewal"],
+      default: "new",
+      index: true,
+    },
+
     location: String,
     budget: String,
 
