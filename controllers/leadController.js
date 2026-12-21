@@ -28,15 +28,19 @@ export const createLead = catchAsyncError(async (req, res, next) => {
     return next(new ErrorHandler("Assigned Employee ID Not Found !", 400));
 
   var assignedUser;
-  if (req.user.role === "admin") {
-    const salesPerson = await User.findById(assignedTo);
-    if (!salesPerson)
-      return next(new ErrorHandler("Invalid Assigned ID !", 400));
-    else if (salesPerson.role !== "sales")
-      return next(new ErrorHandler("User ID is not of a Sales Person !", 400));
-    else assignedUser = assignedTo;
-  }
-  if (req.user.role === "sales") assignedUser = req.user._id;
+  const salesPerson = await User.findById(assignedTo);
+  if (!salesPerson) return next(new ErrorHandler("Invalid Assigned ID !", 400));
+  const isAdmin = req.user.role === "admin";
+
+  if (isAdmin && salesPerson.role === "super_admin")
+    return next(new ErrorHandler("You Cannot assign to Super Admin !", 400));
+
+  if (req.user.role === "sales" && salesPerson.role === "super_admin")
+    return next(new ErrorHandler("You Cannot assign to Super Admin !", 400));
+  if (req.user.role === "sales" && salesPerson.role === "admin")
+    return next(new ErrorHandler("You Cannot assign to Admin !", 400));
+
+  assignedUser = assignedTo;
 
   const leadData = {
     phoneNumber,
