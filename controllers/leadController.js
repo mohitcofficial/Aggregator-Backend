@@ -492,7 +492,7 @@ export const updateLead = catchAsyncError(async (req, res, next) => {
     assignedEmployee =
       await User.findById(assignedTo).select("name email role");
 
-    if (!assignedEmployee || assignedEmployee.role !== "sales") {
+    if (!assignedEmployee) {
       return next(new ErrorHandler("Invalid Sales Employee ID", 400));
     }
 
